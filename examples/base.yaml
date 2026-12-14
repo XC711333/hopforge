@@ -1,0 +1,22 @@
+# A subscription-style base config (fake nodes, for illustration only)
+mixed-port: 7890
+mode: rule
+proxies:
+  - name: HK-01
+    type: ss
+    server: hk.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: "example"
+  - name: JP-01
+    type: ss
+    server: jp.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: "example"
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [HK-01, JP-01]
+rules:
+  - MATCH,Proxy

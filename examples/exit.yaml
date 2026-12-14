@@ -1,0 +1,8 @@
+# Your own exit node: the stable identity hop. Keep the real file private.
+name: MyExit
+type: socks5
+server: exit.example.com
+port: 1080
+username: example
+password: example
+udp: true

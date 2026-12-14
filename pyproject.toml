@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hopforge"
+version = "0.1.0"
+description = "Wire a persistent transit -> exit chain into Mihomo (Clash.Meta) configs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["PyYAML>=6"]
+
+[project.scripts]
+hopforge = "hopforge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
