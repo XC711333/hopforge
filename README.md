@@ -14,6 +14,8 @@ device ──► HopForge-Transit (url-test group, auto-failover) ──► your
 The exit node gets `dialer-proxy: HopForge-Transit`, so the transit hop can
 be swapped or auto-tested at any time while the exit IP stays put.
 
+**Try it in your browser (no install): https://xc711333.github.io/hopforge/** — paste your exit node, get a Merge snippet that survives subscription updates. Runs 100% locally, nothing is uploaded.
+
 ## Quick start
 
 ```bash

@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HopForge Playground — 链式代理配置生成器（纯本地）</title>
+<style>
+  :root{--bg:#0f1419;--card:#1a222c;--line:#2c3a48;--fg:#e6edf3;--mut:#8b9bab;--acc:#3fb68b;--warn:#e3b341;--err:#f47067}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  header{padding:22px 28px 6px}
+  h1{margin:0;font-size:22px} h1 span{color:var(--acc)}
+  .sub{color:var(--mut);margin:6px 0 0;max-width:900px}
+  .flow{font-family:ui-monospace,Consolas,monospace;color:var(--acc);margin:10px 0 0;font-size:13.5px}
+  main{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px 28px 28px}
+  @media(max-width:900px){main{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  label{display:block;font-weight:600;margin:12px 0 6px}
+  label:first-child{margin-top:0}
+  .hint{color:var(--mut);font-weight:400;font-size:13px}
+  textarea,select{width:100%;background:#0d1117;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:13.5px}
+  textarea{resize:vertical}
+  #out{min-height:420px;white-space:pre}
+  .row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+  button{background:var(--acc);color:#06251a;border:0;border-radius:8px;padding:9px 18px;font-weight:700;cursor:pointer;font-size:14px}
+  button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
+  #msgs{margin-top:12px;font-size:13.5px}
+  .warn{color:var(--warn)} .err{color:var(--err)} .ok{color:var(--acc)}
+  footer{padding:0 28px 24px;color:var(--mut);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <h1>HopForge <span>Playground</span></h1>
+  <p class="sub">把「前置（快、可换）→ 落地（IP 不变）」的链式代理写进 Mihomo 配置，不用手改 YAML 缩进。生成的 Merge 覆写片段在订阅更新后依然保留。</p>
+  <p class="flow">设备 ──► HopForge-Transit（url-test 自动选优）──► 你的落地节点 ──► 目标</p>
+</header>
+<main>
+  <section class="card">
+    <label>① 前置节点名 <span class="hint">一行一个，必须与订阅里一字不差（含 emoji）</span></label>
+    <textarea id="transit" rows="4">HK-01
+JP-01</textarea>
+    <label>② 落地节点 YAML <span class="hint">你自己的出口节点，粘贴单个节点即可</span></label>
+    <textarea id="exit" rows="9">name: MyExit
+type: socks5
+server: exit.example.com
+port: 1080
+username: example
+password: change-me
+udp: true</textarea>
+    <label>③ 只让这些域名走链式 <span class="hint">可选，一行一个域名；留空则手动在 HopForge-Chain 组里选</span></label>
+    <textarea id="domains" rows="3">claude.ai
+openai.com</textarea>
+    <label>输出格式</label>
+    <select id="format">
+      <option value="verge-merge">Clash Verge Rev / Mihomo Party — Merge 覆写（订阅更新不冲掉）</option>
+      <option value="plain">普通配置片段（proxies / proxy-groups / rules）</option>
+    </select>
+    <div id="msgs"></div>
+  </section>
+  <section class="card">
+    <label>生成结果 <span class="hint">粘贴到 Merge 覆写里保存启用即可</span></label>
+    <textarea id="out" readonly spellcheck="false"></textarea>
+    <div class="row">
+      <button id="copy">复制</button>
+      <button id="download" class="ghost">下载 merge.yaml</button>
+      <span id="copied" class="ok"></span>
+    </div>
+  </section>
+</main>
+<footer>纯本地运行：本页没有任何网络请求，你的落地节点凭据不会离开浏览器。HopForge 只做配置接线，不提供节点/订阅/服务器。示例节点为假数据，请换成你自己的。</footer>
+
+<script id="hopforge-core">
+"use strict";
+const TRANSIT_GROUP = "HopForge-Transit";
+const CHAIN_GROUP = "HopForge-Chain";
+const UDP_TYPES = ["hysteria", "hysteria2", "tuic", "wireguard"];
+
+function yamlQuote(s) {
+  return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
+function stripQuotes(s) {
+  s = s.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+function parseTransit(text) {
+  const seen = new Set(), names = [], warnings = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const name = raw.trim();
+    if (!name) continue;
+    if (seen.has(name)) { warnings.push("前置节点重复，已去重：" + name); continue; }
+    seen.add(name); names.push(name);
+  }
+  return { names, warnings };
+}
+function parseExit(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim() !== "" && !l.trim().startsWith("#"));
+  if (!lines.length) return { error: "落地节点为空：请粘贴单个节点的 YAML。" };
+  let name = null, type = null, hasDialer = false;
+  for (const l of lines) {
+    const m = l.match(/^\s*-?\s*(name|type|dialer-proxy)\s*:\s*(.+?)\s*$/);
+    if (!m) continue;
+    if (m[1] === "name" && name === null) name = stripQuotes(m[2]);
+    if (m[1] === "type" && type === null) type = stripQuotes(m[2]).toLowerCase();
+    if (m[1] === "dialer-proxy") hasDialer = true;
+  }
+  if (!name) return { error: "落地节点缺少 name: 字段。" };
+  if (!type) return { error: "落地节点缺少 type: 字段。" };
+  // Re-indent: preserve relative nesting, emit as a list item under proxies.
+  const body = lines.map((l, i) => {
+    let indent = l.match(/^\s*/)[0].length;
+    let content = l.trim();
+    if (i === 0 && content.startsWith("- ")) { content = content.slice(2); indent += 2; }
+    return { indent, content };
+  });
+  const minIndent = Math.min(...body.map(b => b.indent));
+  const out = body.map((b, i) => {
+    let content = b.content;
+    if (/^dialer-proxy\s*:/.test(content)) content = "dialer-proxy: " + TRANSIT_GROUP;
+    const pad = "    " + " ".repeat(b.indent - minIndent);
+    return i === 0 ? "  - " + content : pad + content;
+  });
+  if (!hasDialer) out.push("    dialer-proxy: " + TRANSIT_GROUP);
+  return { name, type, hasDialer, yamlLines: out };
+}
+function parseDomains(text) {
+  const domains = [], errors = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const d = raw.trim().toLowerCase();
+    if (!d) continue;
+    if (/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) domains.push(d);
+    else errors.push("域名格式不对（只填域名，不要带 https:// 或路径）：" + raw.trim());
+  }
+  return { domains, errors };
+}
+function generate(input) {
+  const warnings = [], errors = [];
+  const transit = parseTransit(input.transitText);
+  warnings.push(...transit.warnings);
+  if (!transit.names.length) errors.push("至少填一个前置节点名。");
+  const exit = parseExit(input.exitText);
+  if (exit.error) errors.push(exit.error);
+  const dom = parseDomains(input.domainsText || "");
+  errors.push(...dom.errors);
+  if (!exit.error) {
+    if (transit.names.includes(exit.name))
+      errors.push("落地节点名与前置节点重名（" + exit.name + "），会形成自环，请改名。");
+    if (exit.name === TRANSIT_GROUP || exit.name === CHAIN_GROUP)
+      errors.push("落地节点名与 HopForge 策略组重名：" + exit.name);
+    if (transit.names.includes(TRANSIT_GROUP) || transit.names.includes(CHAIN_GROUP))
+      errors.push("前置节点名与 HopForge 策略组重名。");
+    if (UDP_TYPES.includes(exit.type))
+      warnings.push("落地节点是 UDP 类协议（" + exit.type + "）：前置跳若不转发 UDP 会断流，优先选支持 UDP 的前置，或换 TCP 类落地。");
+    if (exit.hasDialer)
+      warnings.push("落地节点已有 dialer-proxy，已改指向 " + TRANSIT_GROUP + "（未重复添加）。");
+  }
+  if (errors.length) return { ok: false, errors, warnings, yaml: "" };
+  const merge = input.format !== "plain";
+  const L = [];
+  L.push("# Generated by HopForge Playground — device -> " + TRANSIT_GROUP + " -> " + exit.name);
+  L.push(merge ? "prepend-proxies:" : "proxies:");
+  L.push(...exit.yamlLines);
+  L.push(merge ? "prepend-proxy-groups:" : "proxy-groups:");
+  L.push("  - name: " + TRANSIT_GROUP);
+  L.push("    type: url-test");
+  L.push("    url: https://www.gstatic.com/generate_204");
+  L.push("    interval: 300");
+  L.push("    tolerance: 50");
+  L.push("    proxies:");
+  for (const n of transit.names) L.push("      - " + yamlQuote(n));
+  L.push("  - name: " + CHAIN_GROUP);
+  L.push("    type: select");
+  L.push("    proxies:");
+  L.push("      - " + yamlQuote(exit.name));
+  if (dom.domains.length) {
+    L.push(merge ? "prepend-rules:" : "rules:");
+    for (const d of dom.domains) L.push("  - DOMAIN-SUFFIX," + d + "," + CHAIN_GROUP);
+  }
+  return { ok: true, errors, warnings, yaml: L.join("\n") + "\n" };
+}
+if (typeof module !== "undefined") module.exports = { generate, parseTransit, parseExit, parseDomains, yamlQuote };
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+function render() {
+  const r = generate({
+    transitText: $("transit").value,
+    exitText: $("exit").value,
+    domainsText: $("domains").value,
+    format: $("format").value
+  });
+  $("out").value = r.ok ? r.yaml : "";
+  const msgs = [];
+  for (const e of r.errors) msgs.push('<div class="err">✗ ' + e + "</div>");
+  for (const w of r.warnings) msgs.push('<div class="warn">⚠ ' + w + "</div>");
+  if (r.ok && !r.warnings.length) msgs.push('<div class="ok">✓ 检查通过：引用完整、无自环、无重名。</div>');
+  $("msgs").innerHTML = msgs.join("");
+}
+for (const id of ["transit", "exit", "domains", "format"])
+  $(id).addEventListener("input", render);
+$("copy").addEventListener("click", async () => {
+  await navigator.clipboard.writeText($("out").value);
+  $("copied").textContent = "已复制 ✓";
+  setTimeout(() => $("copied").textContent = "", 2000);
+});
+$("download").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("out").value], { type: "text/yaml" }));
+  a.download = "hopforge-merge.yaml";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+render();
+</script>
+</body>
+</html>
